@@ -408,9 +408,9 @@ const ABORT = new Error('node budget');
 let nodes = 0;
 let nodeLimit = 0;
 
-const path1 = new Int8Array(16);
+const path1 = new Int8Array(20);
 const path2 = new Int8Array(24);
-const bestPath = new Int8Array(24);
+const bestPath = new Int8Array(48);
 let bestLen = -1;
 
 // Pruning of consecutive moves: no same face twice, and same-axis pairs in a fixed order.
@@ -423,28 +423,21 @@ function allowedAfter(m: number, prev: number): boolean {
   return true;
 }
 
-// The ten moves of G1: U, U2, U', D, D2, D', R2, F2, L2, B2.
-function isG1Move(m: number): boolean {
-  const f = MOVE_FACE[m];
-  if (f === 0 || f === 3) return true;
-  return MOVE_POWER[m] === 1;
-}
-
 let cube0: Cubie = solvedCube();
 let baseCo = 0, baseEo = 0, baseSl = 0;
-let totalLimit = 0;
-const PHASE1_MAX = 12;
+const PHASE1_MAX = 14;
 
 
 // Phase 2 from the state the phase-1 path ended in, with at most `budget` moves for it.
+// The shortest phase-2 length is taken, not the first one the depth allowance admits.
 function tryPhase2From(d1: number, budget: number): boolean {
+  if (budget < 0) return false;
   const c: Cubie = { cp: cube0.cp.slice(), co: cube0.co.slice(), ep: cube0.ep.slice(), eo: cube0.eo.slice() };
   for (let i = 0; i < d1; i++) turn(c, path1[i]);
   const cp = permIndex(c.cp, 8);
   const ep8 = ep8Index(c.ep);
   const sp = spIndex(c.ep);
   const lastFace = d1 > 0 ? MOVE_FACE[path1[d1 - 1]] : -1;
-  if (budget < 0) return false;
   const h = Math.max(prCpSp[cp * N_SP + sp], prEpSp[ep8 * N_SP + sp]);
   if (h > budget) return false;
   for (let d = h; d <= budget; d++) {
@@ -482,35 +475,34 @@ function dfs2b(cp: number, ep8: number, sp: number, depth: number, prevFace: num
   return false;
 }
 
-// One phase-1 walk with its own depth allowance. Every node already in G1 hands what is left of the total
-// length budget to phase 2; a G1 node whose phase 2 fails ends the branch, since more phase-1 moves would only
-// leave less for phase 2.
-function dfs1(co: number, eo: number, sl: number, d1remain: number, budget: number, prev: number, d: number): boolean {
-  if ((nodes & 8191) === 0 && nodes > nodeLimit) throw ABORT;
+// One phase-1 walk of exactly `d1` moves. A node it ends on in G1 hands what is left of the total
+// allowance to phase 2, whose own length is then minimised.
+function dfs1(co: number, eo: number, sl: number, d1: number, d1remain: number, prev: number, d: number, total: number): boolean {
   nodes++;
+  if ((nodes & 4095) === 0 && nodes > nodeLimit) throw ABORT;
   const h = Math.max(prCoSl[co * N_SL + sl], prEoSl[eo * N_SL + sl]);
   if (h > d1remain) return false;
-  if (co === 0 && eo === 0 && sl === 0) {
-    // A path ending on a G1 move repeats the shorter path without it.
-    if (d === 0 || !isG1Move(prev)) {
-      if (tryPhase2From(d, budget)) return true;
-    }
+  if (d1remain === 0) {
+    if (co === 0 && eo === 0 && sl === 0) return tryPhase2From(d1, total - d1);
     return false;
   }
-  if (d1remain === 0) return false;
   for (let m = 0; m < N_MOVE; m++) {
     if (!allowedAfter(m, prev)) continue;
     path1[d] = m;
-    if (dfs1(coMove[co * N_MOVE + m], eoMove[eo * N_MOVE + m], slMove[sl * N_MOVE + m], d1remain - 1, budget - 1, m, d + 1)) return true;
+    if (dfs1(coMove[co * N_MOVE + m], eoMove[eo * N_MOVE + m], slMove[sl * N_MOVE + m], d1, d1remain - 1, m, d + 1, total)) return true;
   }
   return false;
 }
 
+// Shallowest phase 1 first: a short phase 1 leaves the larger share to phase 2, which is where the
+// short totals come from. Each phase-1 length is searched whole, so a total is found if any phase-1
+// length admits it.
 function attempt(total: number): boolean {
-  totalLimit = total;
-  bestLen = -1;
   const d1max = Math.min(PHASE1_MAX, Math.max(total - 1, 0));
-  return dfs1(baseCo, baseEo, baseSl, d1max, total, -1, 0);
+  for (let d1 = 0; d1 <= d1max; d1++) {
+    if (dfs1(baseCo, baseEo, baseSl, d1, d1, -1, 0, total)) return true;
+  }
+  return false;
 }
 
 function solve(c: Cubie, limit: number): number[] | null {
@@ -527,11 +519,9 @@ function solve(c: Cubie, limit: number): number[] | null {
   };
   try {
     // A solution that is certainly there first, then shorter and shorter ones while the budget lasts.
-    for (let total = 22; total <= 26; total++) {
-      if (attempt(total)) { keep(); break; }
-    }
+    if (attempt(26)) keep();
     if (best) {
-      for (let total = best.length - 1; total >= 16; total--) {
+      for (let total = best.length - 1; total >= 15; total--) {
         if (!attempt(total)) break;
         keep();
       }
@@ -558,7 +548,7 @@ function main(): void {
   buildPruning();
 
   const ids = readdirSync(INPUT_DIR).filter((d) => !d.startsWith('.')).sort();
-  const perCube = Number(process.env.MAKEFUN_NODE_BUDGET ?? 9000000);
+  const perCube = Number(process.env.MAKEFUN_NODE_BUDGET ?? 25000000);
   for (const id of ids) {
     const text = readFileSync(join(INPUT_DIR, id, 'cube.txt'), 'utf8').trim();
     const cube = fromFacelets(text);
